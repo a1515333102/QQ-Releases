@@ -31,7 +31,8 @@ gh release download --repo OWNER/REPO -p "QQ_*_x64_*.exe"
 
 ## 自动同步
 
-GitHub Actions 每 12 小时检查一次官网配置；有新版本则下载并创建 Release。
+GitHub Actions 每 12 小时检查一次官网配置；有新版本或同版本重出安装包（构建标识变化）则下载并创建 Release。
+Release tag 形如 `9.9.38+3.2.36-261216-4bf75e37`（Windows+Linux 版本 + 构建日期 + Windows 构建 hash），同版本重打包也会生成独立 Release。
 
 也可在 Actions 页手动运行 **Sync QQ Releases**。
 

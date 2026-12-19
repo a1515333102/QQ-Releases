@@ -118,12 +118,66 @@ def linux_version_of(linux: dict) -> str:
     return str((linux or {}).get("version") or "")
 
 
+def build_id_of(pc: dict) -> str:
+    """Return '<yymmdd>-<buildhash>' from Windows installer URLs ('' if absent)."""
+    win = pc.get("Windows") or {}
+    for key in ("ntDownloadX64Url", "ntDownloadUrl", "ntDownloadARMUrl"):
+        url = win.get(key)
+        if not isinstance(url, str):
+            continue
+        m = re.search(r"/release/([0-9a-fA-F]+)/[^/]*?_(\d{6})_", url)
+        if m:
+            return f"{m.group(2)}-{m.group(1)[:8].lower()}"
+    date = re.sub(r"\D", "", str(win.get("updateDate") or ""))
+    if len(date) == 8:
+        return date[2:]
+    return ""
+
+
+def pc_rank(pc: dict) -> tuple:
+    """Order configs by version, then updateDate, then build id.
+
+    Tencent sometimes re-rolls installers for the same version number
+    (e.g. 9.9.38 on 2026-12-02 and again on 2026-12-16), so version alone
+    is not enough to tell configs apart.
+    """
+    win = pc.get("Windows") or {}
+    return (
+        version_key(win_version_of(pc)),
+        str(win.get("updateDate") or ""),
+        build_id_of(pc),
+    )
+
+
+def linux_build_id_of(linux: dict) -> str:
+    urls: list[str] = []
+    for key in ("x64DownloadUrl", "armDownloadUrl"):
+        val = linux.get(key)
+        if isinstance(val, dict):
+            urls.extend(v for v in val.values() if isinstance(v, str))
+        elif isinstance(val, str):
+            urls.append(val)
+    for url in urls:
+        m = re.search(r"/release/([0-9a-fA-F]+)/[^/]*?_(\d{6})_", url)
+        if m:
+            return f"{m.group(2)}-{m.group(1)[:8].lower()}"
+    return ""
+
+
+def linux_rank(linux: dict) -> tuple:
+    return (
+        version_key(linux_version_of(linux)),
+        str(linux.get("updateDate") or ""),
+        linux_build_id_of(linux),
+    )
+
+
 def pick_newest_pc(candidates: list[dict]) -> dict:
     if not candidates:
         raise RuntimeError("no pcConfig candidates")
     best = candidates[0]
     for item in candidates[1:]:
-        if version_key(win_version_of(item)) > version_key(win_version_of(best)):
+        if pc_rank(item) > pc_rank(best):
             best = item
     return best
 
@@ -133,7 +187,7 @@ def pick_newest_linux(candidates: list[dict]) -> dict:
         return {}
     best = candidates[0]
     for item in candidates[1:]:
-        if version_key(linux_version_of(item)) > version_key(linux_version_of(best)):
+        if linux_rank(item) > linux_rank(best):
             best = item
     return best
 
@@ -176,9 +230,7 @@ def fetch_pc_config(opener: urllib.request.OpenerDirector) -> dict:
     log(f"selected Windows {win_version_of(best)}")
     # Persist newer config so the next CI run still sees it if overseas CDN lags.
     seed = load_seed_pc()
-    if seed is None or version_key(win_version_of(best)) > version_key(
-        win_version_of(seed)
-    ):
+    if seed is None or pc_rank(best) > pc_rank(seed):
         try:
             write_seed_pc(best)
         except Exception as exc:  # noqa: BLE001
@@ -500,9 +552,13 @@ def main() -> int:
         log("error: no download URLs found", err=True)
         return 1
 
-    tag = f"{win_ver}+{lin_ver}"
+    build_id = build_id_of(pc)
+    base_tag = f"{win_ver}+{lin_ver}"
+    tag = f"{base_tag}-{build_id}" if build_id else base_tag
     log(f"Windows: {win_ver}")
     log(f"Linux:   {lin_ver}")
+    if build_id:
+        log(f"Build:   {build_id}")
     log(f"Tag:     {tag}")
     log(f"Files:   {len(items)}")
     for name, url in items:
@@ -522,6 +578,7 @@ def main() -> int:
             "",
             f"- Windows QQNT: `{win_ver}`",
             f"- Linux QQ: `{lin_ver}`",
+            *([f"- Build: `{build_id}`"] if build_id else []),
             "",
             *links_md,
             "",
@@ -552,6 +609,8 @@ def main() -> int:
         return 0
 
     title = f"QQ Windows {win_ver} / Linux {lin_ver}"
+    if build_id:
+        title += f" (build {build_id})"
     total_mb = sum(p.stat().st_size for p in downloaded) / (1024 * 1024)
     log(f"creating release {tag} ({len(downloaded)} files, {total_mb:.0f} MiB) ...")
     create_release(tag, title, body, downloaded)
